@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTranscriptLine, projectLabel, aggregate } from './history.js';
+import { parseTranscriptLine, projectLabel, aggregate, isValidTimeZone } from './history.js';
 
 const LINE = JSON.stringify({
   type: 'assistant',
@@ -118,4 +118,55 @@ test('aggregate window aligns with daily calendar buckets', () => {
   // invariant: totals equals the sum of the daily series
   const dailySum = agg.daily.reduce((s, d) => s + d.tokens.output, 0);
   assert.equal(dailySum, agg.totals.tokens.output);
+});
+
+// ── Time zones ──────────────────────────────────────────────────────────
+
+test('aggregate defaults to UTC days', () => {
+  const sessions = [{ project: 'p', entries: [entry('m1', '2026-07-15T20:00:00Z')] }];
+  assert.deepEqual(aggregate(sessions, 3, NOW), aggregate(sessions, 3, NOW, 'UTC'));
+});
+
+test('aggregate buckets by the calendar date in the given time zone', () => {
+  // 20:00 UTC on the 15th is 04:00 on the 16th in Shanghai (UTC+8)
+  // and 16:00 on the 15th in New York (UTC-4 in July).
+  const sessions = [{ project: 'p', entries: [entry('m1', '2026-07-15T20:00:00Z')] }];
+  const day = (tz: string) => aggregate(sessions, 3, NOW, tz).daily.find((d) => d.tokens.output > 0)?.date;
+  assert.equal(day('UTC'), '2026-07-15');
+  assert.equal(day('Asia/Shanghai'), '2026-07-16');
+  assert.equal(day('America/New_York'), '2026-07-15');
+});
+
+test('aggregate window ends on today in the given time zone', () => {
+  // NOW is 12:00 UTC on the 16th: 08:00 on the 16th in New York, 00:00 on the 17th in Auckland (NZST, UTC+12).
+  const auckland = aggregate([], 2, NOW, 'Pacific/Auckland').daily.map((d) => d.date);
+  assert.deepEqual(auckland, ['2026-07-16', '2026-07-17']);
+  const ny = aggregate([], 2, NOW, 'America/New_York').daily.map((d) => d.date);
+  assert.deepEqual(ny, ['2026-07-15', '2026-07-16']);
+});
+
+test('aggregate drops entries outside the local-date window', () => {
+  const sessions = [{
+    project: 'p',
+    entries: [
+      entry('old', '2026-07-13T15:00:00Z'), // 23:00 on the 13th in Shanghai: before a 3-day window
+      entry('in', '2026-07-13T16:30:00Z'), // 00:30 on the 14th in Shanghai: first day of the window
+      entry('future', '2026-07-16T17:00:00Z'), // 01:00 on the 17th in Shanghai: after today
+    ],
+  }];
+  const agg = aggregate(sessions, 3, NOW, 'Asia/Shanghai');
+  assert.deepEqual(agg.daily.map((d) => d.date), ['2026-07-14', '2026-07-15', '2026-07-16']);
+  assert.equal(agg.totals.messages, 1);
+  assert.equal(agg.daily[0].tokens.output, 10);
+});
+
+test('aggregate rejects an unknown time zone', () => {
+  assert.throws(() => aggregate([], 1, NOW, 'Mars/Olympus'), RangeError);
+});
+
+test('isValidTimeZone accepts IANA zones and rejects others', () => {
+  assert.equal(isValidTimeZone('UTC'), true);
+  assert.equal(isValidTimeZone('Asia/Shanghai'), true);
+  assert.equal(isValidTimeZone('Mars/Olympus'), false);
+  assert.equal(isValidTimeZone(''), false);
 });
