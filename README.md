@@ -76,6 +76,37 @@ To stay well under it, the plugin:
 - keeps showing the last good reading (marked as stale, with the reason) while
   it waits, instead of blanking the gauges.
 
+### Signing in with a setup token
+
+Servers and containers often sign Claude Code in with `CLAUDE_CODE_OAUTH_TOKEN`
+(a long-lived token from `claude setup-token`) and have no
+`~/.claude/.credentials.json`. When that file is missing, the plugin looks for the
+token in:
+
+1. its own environment;
+2. `env.CLAUDE_CODE_OAUTH_TOKEN` in `$CLAUDE_CONFIG_DIR/settings.json`
+   (default `~/.claude/settings.json`). CloudCLI starts plugin servers without
+   the variable, so if you only pass it to the CloudCLI process, add it there too.
+
+The value `empty` counts as unset. If the credentials file exists, it is used
+as before and the token is ignored.
+
+The usage endpoint answers setup tokens with HTTP 429 every time, so with a
+token the plugin sends a minimal Messages API request instead (Haiku,
+`max_tokens: 1`) and reads the `anthropic-ratelimit-unified-5h-*` and `-7d-*`
+response headers. This request goes through the same 5-minute cache and 429
+backoff as above, and each one uses a few tokens of your plan. Like the usage
+endpoint, a 5xx answer (e.g. 529 overloaded) is retried after 30 seconds.
+
+Limitations with a setup token:
+
+- only the **Session (5h)** and **Weekly (all models)** gauges are shown; the
+  headers carry no per-model weekly limits;
+- there is no plan badge: a setup token carries no plan information, and the
+  profile endpoint is not called for it (setup tokens are scoped to inference);
+- the request names a fixed model (`claude-haiku-5-5`, in `src/oauth-token.ts`);
+  once that model is retired the gauges show an HTTP error until it is updated.
+
 ## Development
 
 ```bash
