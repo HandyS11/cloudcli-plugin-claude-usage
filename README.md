@@ -28,10 +28,11 @@ Shows the current usage of Claude Code in a CloudCLI tab:
 - **30-day history** — daily token bar chart, totals (tokens / estimated cost /
   sessions), and per-model / per-project breakdowns, parsed locally from
   `~/.claude/projects/**/*.jsonl` transcripts.
-- **Time zone picker** — reset times (`YYYY-MM-DD HH:MM:SS`) and the history's
-  day boundaries follow the browser's time zone by default. Type part of a zone
-  name in the header (`berlin`, `new york`) to pick another; clear it and press
-  Enter to follow the browser again. The choice is remembered per browser.
+- **Time zone picker** — reset times (`HH:MM`, with the date when it is not
+  today) and the history's day boundaries follow the browser's time zone by
+  default. Type part of a zone name in the header (`berlin`, `new york`) to pick
+  another; clear it and press Enter to follow the browser again. The choice is
+  remembered per browser.
 
 ## Installation
 

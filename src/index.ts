@@ -153,18 +153,25 @@ export function timeZoneChoices(): string[] {
   return ['UTC', ...all.filter((z) => z !== 'UTC')];
 }
 
-/** Absolute reset time in `timeZone` as "YYYY-MM-DD HH:MM:SS"; '' when unknown. */
-export function formatResetAt(iso: string | null, timeZone: string): string {
+/**
+ * Absolute reset time in `timeZone`, to the nearest minute: "HH:MM" when it is
+ * today there, otherwise "YYYY-MM-DD HH:MM"; '' when unknown.
+ */
+export function formatResetAt(iso: string | null, timeZone: string, nowMs = Date.now()): string {
   if (!iso) return '';
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '';
   try {
-    const parts = new Intl.DateTimeFormat('en-US', {
+    const fmt = new Intl.DateTimeFormat('en-US', {
       timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-    }).formatToParts(ms);
-    const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
-    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const partsAt = (t: number) => Object.fromEntries(fmt.formatToParts(t).map((x) => [x.type, x.value]));
+    const p = partsAt(Math.round(ms / 60_000) * 60_000);
+    const now = partsAt(nowMs);
+    const time = `${p.hour}:${p.minute}`;
+    const today = p.year === now.year && p.month === now.month && p.day === now.day;
+    return today ? time : `${p.year}-${p.month}-${p.day} ${time}`;
   } catch {
     return '';
   }
@@ -188,10 +195,24 @@ export function resolveTimeZoneInput(value: string, choices: readonly string[]):
   return matches.length === 1 ? matches[0] : null;
 }
 
-/** Note for the history card when its days are not in the picked zone; null when they are. */
-export function historyZoneNote(picked: string, used: string | undefined): string | null {
+/** Note for the history card when the server used another zone than the one asked for; null when it used that one. */
+export function historyZoneNote(asked: string, used: string | undefined): string | null {
   const actual = used ?? 'UTC';
-  return actual === picked ? null : `Days are ${actual} dates: the server does not know ${picked}.`;
+  return actual === asked ? null : `Days are ${actual} dates: the server does not know ${asked}.`;
+}
+
+/**
+ * Loads the 30-day history with its days in `timeZone`. The note is judged
+ * against the zone this request asked for, not the one picked when the tab
+ * renders: while the answer for a newly picked zone is on its way, the tab
+ * still shows the previous answer, which was right for its own zone.
+ */
+export async function fetchHistory(
+  rpc: PluginAPI['rpc'],
+  timeZone: string,
+): Promise<{ history: HistoryData; note: string | null }> {
+  const history = (await rpc('GET', `history?days=30&tz=${encodeURIComponent(timeZone)}`)) as HistoryData;
+  return { history, note: historyZoneNote(timeZone, history.timeZone) };
 }
 
 /** Gives each mounted picker's datalist its own id. */
@@ -324,8 +345,7 @@ function renderTable(c: ThemeColors, rows: [string, TokenCounts, number | null][
     </div>`).join('');
 }
 
-function historyNote(c: ThemeColors, history: HistoryData | null, timeZone: string): string {
-  const note = history ? historyZoneNote(timeZone, history.timeZone) : null;
+function renderHistoryNote(c: ThemeColors, note: string | null): string {
   return note ? `<div style="margin:0 0 12px">${errorNote(c, note)}</div>` : '';
 }
 
@@ -409,6 +429,8 @@ interface State {
   activeDay: number | null;
   /** Picked IANA time zone; '' follows the browser. */
   timeZone: string;
+  /** Shown with the history when the server used another zone than its request asked for. */
+  historyNote: string | null;
 }
 
 export function mount(container: HTMLElement, api: PluginAPI): void {
@@ -437,7 +459,7 @@ export function mount(container: HTMLElement, api: PluginAPI): void {
 
   const state: State = {
     live: null, liveError: null, history: null, historyError: null, loading: false, activeDay: null,
-    timeZone: loadTimeZone(),
+    timeZone: loadTimeZone(), historyNote: null,
   };
   const zone = (): string => state.timeZone || browserTimeZone();
 
@@ -529,7 +551,7 @@ export function mount(container: HTMLElement, api: PluginAPI): void {
     `;
     body.innerHTML = `
       ${renderLive(c, state.live, state.liveError, zone())}
-      ${historyNote(c, state.history, zone())}
+      ${renderHistoryNote(c, state.historyNote)}
       ${renderHistory(c, state.history, state.historyError, state.activeDay)}
     `;
     header.querySelector('#cu-refresh')?.addEventListener('click', () => void load(true));
@@ -551,13 +573,15 @@ export function mount(container: HTMLElement, api: PluginAPI): void {
   async function loadHistory(): Promise<void> {
     const seq = ++historySeq;
     try {
-      const history = (await api.rpc('GET', `history?days=30&tz=${encodeURIComponent(zone())}`)) as HistoryData;
+      const { history, note } = await fetchHistory(api.rpc, zone());
       if (seq !== historySeq) return;
       state.history = history;
+      state.historyNote = note;
       state.historyError = null;
     } catch (err) {
       if (seq !== historySeq) return;
       state.history = null;
+      state.historyNote = null;
       state.historyError = (err as Error).message || 'History unavailable.';
     }
   }
