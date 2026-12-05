@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { findOAuthToken, rateLimitsToUsage, TOKEN_VAR, PROBE_BODY } from './oauth-token.js';
-import { normalizeUsage } from './live.js';
+import { findOAuthToken, TOKEN_VAR, SETUP_TOKEN_NOTICE, setupTokenLive } from './oauth-token.js';
+import { emptyLimitsText } from './index.js';
 
 const DIR = '/home/u/.claude';
 const SETTINGS = path.join(DIR, 'settings.json');
@@ -46,67 +46,22 @@ test('findOAuthToken returns null for missing, malformed or non-string settings'
   assert.equal(findOAuthToken({}, DIR, files({ [SETTINGS]: settings(123) }).readFile), null);
 });
 
-const RESET_5H = 1_784_000_000;
-const RESET_7D = 1_784_500_000;
-
-function headers(table: Record<string, string>) {
-  return (name: string) => table[name] ?? null;
-}
-
-const FULL = headers({
-  'anthropic-ratelimit-unified-5h-utilization': '0.43',
-  'anthropic-ratelimit-unified-5h-reset': String(RESET_5H),
-  'anthropic-ratelimit-unified-5h-status': 'allowed',
-  'anthropic-ratelimit-unified-7d-utilization': '0.7512',
-  'anthropic-ratelimit-unified-7d-reset': String(RESET_7D),
-  'anthropic-ratelimit-unified-7d-status': 'allowed_warning',
+test('the setup-token notice names the variable and says history still works', () => {
+  assert.match(SETUP_TOKEN_NOTICE, /CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.match(SETUP_TOKEN_NOTICE, /History below still works/);
 });
 
-test('rateLimitsToUsage maps both windows to usage-endpoint limits', () => {
-  assert.deepEqual(rateLimitsToUsage(FULL), {
-    limits: [
-      { kind: 'session', percent: 43, severity: 'normal', resets_at: new Date(RESET_5H * 1000).toISOString(), scope: null },
-      { kind: 'weekly_all', percent: 75, severity: 'warning', resets_at: new Date(RESET_7D * 1000).toISOString(), scope: null },
-    ],
+test('setupTokenLive answers with no limits and the notice', () => {
+  assert.deepEqual(setupTokenLive(1234), {
+    plan: null, tier: null, planName: null, limits: [],
+    fetchedAt: 1234, stale: false, error: null, retryAt: null,
+    notice: SETUP_TOKEN_NOTICE,
   });
 });
 
-test('rateLimitsToUsage output reads as Session (5h) and Weekly (all models)', () => {
-  const live = normalizeUsage(rateLimitsToUsage(FULL), null, null);
-  assert.deepEqual(live.limits.map((l) => [l.label, l.percent, l.model]), [
-    ['Session (5h)', 43, null],
-    ['Weekly (all models)', 75, null],
-  ]);
-  assert.equal(live.plan, null);
-  assert.equal(live.tier, null);
-});
-
-test('rateLimitsToUsage keeps a single window when the other is missing', () => {
-  const r = rateLimitsToUsage(headers({
-    'anthropic-ratelimit-unified-7d-utilization': '1',
-    'anthropic-ratelimit-unified-7d-status': 'rejected',
-  }));
-  assert.deepEqual(r, { limits: [{ kind: 'weekly_all', percent: 100, severity: 'rejected', resets_at: null, scope: null }] });
-});
-
-test('rateLimitsToUsage returns null without usable headers', () => {
-  assert.equal(rateLimitsToUsage(headers({})), null);
-  assert.equal(rateLimitsToUsage(headers({
-    'anthropic-ratelimit-unified-5h-utilization': 'n/a',
-    'anthropic-ratelimit-unified-7d-utilization': ' ',
-  })), null);
-});
-
-test('rateLimitsToUsage defaults unknown status to normal and drops a bad reset', () => {
-  const r = rateLimitsToUsage(headers({
-    'anthropic-ratelimit-unified-5h-utilization': '0.1',
-    'anthropic-ratelimit-unified-5h-status': 'something_new',
-    'anthropic-ratelimit-unified-5h-reset': '1e20',
-  }));
-  assert.deepEqual(r, { limits: [{ kind: 'session', percent: 10, severity: 'normal', resets_at: null, scope: null }] });
-});
-
-test('the probe request asks for a single output token', () => {
-  assert.equal(PROBE_BODY.max_tokens, 1);
-  assert.match(PROBE_BODY.model, /haiku/);
+test('emptyLimitsText shows the notice, or the usual text without one', () => {
+  assert.equal(emptyLimitsText(setupTokenLive(0)), SETUP_TOKEN_NOTICE);
+  assert.equal(emptyLimitsText({ notice: null }), 'No limit data available.');
+  assert.equal(emptyLimitsText({}), 'No limit data available.');
+  assert.equal(emptyLimitsText(null), 'No limit data available.');
 });

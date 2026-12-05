@@ -1,26 +1,34 @@
-// Support for CLAUDE_CODE_OAUTH_TOKEN (the long-lived token from
+// Detection of CLAUDE_CODE_OAUTH_TOKEN (the long-lived token from
 // `claude setup-token`), used on servers and in containers that have no
 // ~/.claude/.credentials.json.
 //
-// /api/oauth/usage answers such tokens with HTTP 429 every time, so the
-// limits are read instead from the `anthropic-ratelimit-unified-*` headers of a
-// minimal Messages API call (Haiku, max_tokens 1). Those headers only cover the
-// 5-hour and 7-day windows: no per-model weekly limits and no plan name.
+// Live plan limits are not available for this sign-in (/api/oauth/usage
+// answers such tokens with HTTP 429), so the token is only detected, never
+// sent anywhere: the live section explains why it is empty instead of
+// reporting missing credentials.
 
 import fs from 'node:fs';
 import path from 'node:path';
+import type { LiveResult } from './live.js';
 
 export const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
 
-export const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
-export const ANTHROPIC_VERSION = '2023-06-01';
-/** The smallest request that returns the rate-limit headers. */
-export const PROBE_BODY = {
-  model: 'claude-haiku-5-5',
-  max_tokens: 1,
-  system: "You are Claude Code, Anthropic's official CLI for Claude.",
-  messages: [{ role: 'user', content: 'hi' }],
-};
+/** Shown in the live section when Claude Code is signed in with a setup token. */
+export const SETUP_TOKEN_NOTICE =
+  'Signed in with a setup token (CLAUDE_CODE_OAUTH_TOKEN): live plan limits aren\'t available for this sign-in. History below still works.';
+
+/**
+ * The /live answer for a setup-token sign-in: no limits, and a notice saying why.
+ * It is a normal (200) answer because the host's rpc() drops the body of an
+ * error answer, so an error message would only show as "RPC error 404".
+ */
+export function setupTokenLive(nowMs: number): LiveResult & { planName: null; notice: string } {
+  return {
+    plan: null, tier: null, planName: null, limits: [],
+    fetchedAt: nowMs, stale: false, error: null, retryAt: null,
+    notice: SETUP_TOKEN_NOTICE,
+  };
+}
 
 type ReadFile = (file: string) => string;
 const readUtf8: ReadFile = (file) => fs.readFileSync(file, 'utf-8');
@@ -35,7 +43,7 @@ function usable(value: unknown): string | null {
  *   1. this process's environment;
  *   2. `env.CLAUDE_CODE_OAUTH_TOKEN` in <claudeDir>/settings.json (CloudCLI
  *      starts plugin servers without the variable, so this is the usual source).
- * Returns null when neither has a usable value. The token is never written anywhere.
+ * Returns null when neither has a usable value.
  */
 export function findOAuthToken(
   env: Record<string, string | undefined>,
@@ -50,50 +58,4 @@ export function findOAuthToken(
   } catch {
     return null; // no settings.json, or not valid JSON
   }
-}
-
-const WINDOWS = [
-  { key: '5h', kind: 'session' },
-  { key: '7d', kind: 'weekly_all' },
-] as const;
-
-const SEVERITY: Record<string, string> = {
-  allowed: 'normal',
-  allowed_warning: 'warning',
-  rejected: 'rejected',
-};
-
-function num(value: string | null): number | null {
-  if (value === null || value.trim() === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-/** Unix seconds → ISO string, or null when absent or out of range. */
-function isoFromSeconds(secs: number | null): string | null {
-  if (!secs) return null;
-  const d = new Date(secs * 1000);
-  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
-}
-
-/**
- * Turns the `anthropic-ratelimit-unified-{5h,7d}-*` response headers into a body
- * shaped like the /api/oauth/usage response, so normalizeUsage() can read it.
- * Returns null when neither window is present.
- */
-export function rateLimitsToUsage(getHeader: (name: string) => string | null): { limits: unknown[] } | null {
-  const limits = [];
-  for (const { key, kind } of WINDOWS) {
-    const header = (field: string) => getHeader(`anthropic-ratelimit-unified-${key}-${field}`);
-    const utilization = num(header('utilization')); // 0..1
-    if (utilization === null) continue;
-    limits.push({
-      kind,
-      percent: Math.round(utilization * 100),
-      severity: SEVERITY[header('status') ?? ''] ?? 'normal',
-      resets_at: isoFromSeconds(num(header('reset'))),
-      scope: null,
-    });
-  }
-  return limits.length > 0 ? { limits } : null;
 }
