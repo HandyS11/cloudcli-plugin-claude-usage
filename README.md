@@ -83,6 +83,26 @@ To stay well under it, the plugin:
 - keeps showing the last good reading (marked as stale, with the reason) while
   it waits, instead of blanking the gauges.
 
+### Signing in with a setup token
+
+Servers and containers often sign Claude Code in with `CLAUDE_CODE_OAUTH_TOKEN`
+(a long-lived token from `claude setup-token`) and have no
+`~/.claude/.credentials.json`. When that file is missing, the plugin looks for the
+token in:
+
+1. its own environment;
+2. `env.CLAUDE_CODE_OAUTH_TOKEN` in `$CLAUDE_CONFIG_DIR/settings.json`
+   (default `~/.claude/settings.json`). CloudCLI starts plugin servers without
+   the variable, so if you only pass it to the CloudCLI process, add it there too.
+
+The value `empty` counts as unset. If the credentials file exists, it is used
+as before and the token is ignored.
+
+Live plan limits are not available for this sign-in: the usage endpoint
+answers setup tokens with HTTP 429. The token is only detected, never sent:
+the live section says the limits aren't available for a setup-token sign-in
+(instead of "No Claude Code credentials found"), and the history works as usual.
+
 ## Development
 
 ```bash

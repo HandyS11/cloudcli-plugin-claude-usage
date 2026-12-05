@@ -12,6 +12,8 @@ interface LiveLimit { kind: string; label: string; percent: number; severity: st
 interface LiveData {
   plan: string | null; tier: string | null; planName: string | null; limits: LiveLimit[];
   fetchedAt: number; stale: boolean; error: string | null; retryAt: number | null;
+  /** Why there are no limits at all, e.g. a setup-token sign-in. */
+  notice?: string | null;
 }
 
 interface HistoryData {
@@ -274,20 +276,26 @@ function planBadge(c: ThemeColors, live: LiveData | null): string {
   return `<span${title} style="flex-shrink:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;font-weight:600;line-height:1.4;border:1px solid ${c.border};border-radius:${radius(2)};padding:1px 8px;color:${c.muted}">${esc(label.text)}</span>`;
 }
 
+/** Text shown in place of the gauges when there are none. */
+export function emptyLimitsText(live: Pick<LiveData, 'notice'> | null): string {
+  return live?.notice || 'No limit data available.';
+}
+
 function resetAtSuffix(iso: string | null, timeZone: string): string {
   const at = formatResetAt(iso, timeZone);
   return at ? ` · ${esc(at)}` : '';
 }
 
 function renderLive(c: ThemeColors, live: LiveData | null, error: string | null, timeZone: string): string {
-  const updated = live
+  // A notice means nothing was fetched, so there is no "updated" time to show.
+  const updated = live && !live.notice
     ? `<span style="font-family:${MONO};font-size:0.65rem;font-weight:400;letter-spacing:0;text-transform:none;color:${c.muted};margin-left:8px">updated ${ago(Date.now() - live.fetchedAt)}</span>`
     : '';
   let body: string;
   if (error) {
     body = errorNote(c, error);
   } else if (!live || live.limits.length === 0) {
-    body = `<div style="font-size:0.75rem;color:${c.muted}">No limit data available.</div>`;
+    body = `<div style="font-size:0.75rem;color:${c.muted}">${esc(emptyLimitsText(live))}</div>`;
   } else {
     if (live.stale && live.error) {
       body = errorNote(c, `${live.error} Showing last reading from ${ago(Date.now() - live.fetchedAt)}.`)
