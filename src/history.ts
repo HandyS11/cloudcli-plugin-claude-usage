@@ -80,11 +80,54 @@ function addToBucket(map: Map<string, Bucket>, key: string, tokens: TokenCounts,
   map.set(key, b);
 }
 
-export function aggregate(sessions: SessionEntries[], days: number, nowMs: number): HistoryAggregate {
-  const DAY_MS = 86_400_000;
-  const todayStartMs = Math.floor(nowMs / DAY_MS) * DAY_MS; // UTC day start
-  const windowStartMs = todayStartMs - (days - 1) * DAY_MS;
-  const windowEndMs = todayStartMs + DAY_MS; // exclusive
+/** True when `timeZone` is an IANA time zone this runtime knows ("UTC", "Asia/Shanghai"). */
+export function isValidTimeZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const DAY_MS = 86_400_000;
+// Every UTC offset in use is a multiple of 15 minutes, so the local date is the
+// same for every instant in an epoch-aligned 15-minute slot.
+const SLOT_MS = 15 * 60_000;
+
+/** Maps an epoch-ms timestamp to its "YYYY-MM-DD" date in `timeZone`. */
+function dayKeyIn(timeZone: string): (ms: number) => string {
+  if (timeZone === 'UTC') return (ms) => new Date(ms).toISOString().slice(0, 10);
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const memo = new Map<number, string>();
+  return (ms) => {
+    const slot = Math.floor(ms / SLOT_MS);
+    let key = memo.get(slot);
+    if (key === undefined) {
+      const parts = Object.fromEntries(fmt.formatToParts(ms).map((p) => [p.type, p.value]));
+      key = `${parts.year}-${parts.month}-${parts.day}`;
+      memo.set(slot, key);
+    }
+    return key;
+  };
+}
+
+/** The `days` dates ending with `today` ("YYYY-MM-DD"), oldest first. */
+function dateRange(today: string, days: number): string[] {
+  const todayMs = Date.parse(`${today}T00:00:00Z`);
+  const out: string[] = [];
+  for (let i = days - 1; i >= 0; i--) out.push(new Date(todayMs - i * DAY_MS).toISOString().slice(0, 10));
+  return out;
+}
+
+/** Days are calendar dates in `timeZone` (default UTC); an invalid zone throws a RangeError. */
+export function aggregate(sessions: SessionEntries[], days: number, nowMs: number, timeZone = 'UTC'): HistoryAggregate {
+  const dayKey = dayKeyIn(timeZone);
+  const dates = dateRange(dayKey(nowMs), days);
+  const inWindow = new Set(dates);
+  // Cheap bounds first; the exact check is by local date. ±1 day covers any UTC offset.
+  const lowMs = Date.parse(`${dates[0]}T00:00:00Z`) - DAY_MS;
+  const highMs = Date.parse(`${dates[dates.length - 1]}T00:00:00Z`) + 2 * DAY_MS;
   const seen = new Set<string>();
   const byDay = new Map<string, { tokens: TokenCounts; cost: number }>();
   const byModel = new Map<string, Bucket>();
@@ -95,7 +138,9 @@ export function aggregate(sessions: SessionEntries[], days: number, nowMs: numbe
     let sessionActive = false;
     for (const e of session.entries) {
       const ts = Date.parse(e.timestamp);
-      if (!Number.isFinite(ts) || ts < windowStartMs || ts >= windowEndMs) continue;
+      if (!Number.isFinite(ts) || ts < lowMs || ts >= highMs) continue;
+      const day = dayKey(ts);
+      if (!inWindow.has(day)) continue;
       if (seen.has(e.id)) continue;
       seen.add(e.id);
       sessionActive = true;
@@ -105,7 +150,6 @@ export function aggregate(sessions: SessionEntries[], days: number, nowMs: numbe
       add(totals.tokens, e.tokens);
       totals.cost += cost ?? 0;
 
-      const day = new Date(ts).toISOString().slice(0, 10);
       const d = byDay.get(day) ?? { tokens: zero(), cost: 0 };
       add(d.tokens, e.tokens);
       d.cost += cost ?? 0;
@@ -117,13 +161,11 @@ export function aggregate(sessions: SessionEntries[], days: number, nowMs: numbe
     if (sessionActive) totals.sessions += 1;
   }
 
-  // Zero-filled ascending day series ending today (UTC).
-  const daily: HistoryAggregate['daily'] = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const date = new Date(nowMs - i * 86_400_000).toISOString().slice(0, 10);
+  // Zero-filled ascending day series ending today (in timeZone).
+  const daily: HistoryAggregate['daily'] = dates.map((date) => {
     const d = byDay.get(date);
-    daily.push({ date, tokens: d?.tokens ?? zero(), cost: d?.cost ?? 0 });
-  }
+    return { date, tokens: d?.tokens ?? zero(), cost: d?.cost ?? 0 };
+  });
 
   const rank = (m: Map<string, Bucket>) =>
     [...m.entries()]

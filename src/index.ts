@@ -21,6 +21,8 @@ interface HistoryData {
   byModel: { model: string; tokens: TokenCounts; cost: number | null }[];
   byProject: { project: string; tokens: TokenCounts; cost: number | null }[];
   totals: { tokens: TokenCounts; cost: number; sessions: number; messages: number };
+  /** Zone the days are dates in; UTC when the server did not know the requested one. */
+  timeZone?: string;
 }
 
 // The usage endpoint rate-limits after a handful of calls and the limit is shared
@@ -123,6 +125,119 @@ function ago(ms: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m ago`;
 }
 
+// ── Time zone ───────────────────────────────────────────────────────────
+// Reset times and the history's day boundaries follow a time zone picked in the
+// header. The default ('') is the browser's own zone; the choice is kept per
+// browser in localStorage.
+
+const TZ_STORAGE_KEY = 'claude-usage:time-zone';
+
+export function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function isTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Zones offered in the picker: UTC first, then every IANA zone the browser knows. */
+export function timeZoneChoices(): string[] {
+  const all: string[] = (Intl as any).supportedValuesOf?.('timeZone') ?? [];
+  return ['UTC', ...all.filter((z) => z !== 'UTC')];
+}
+
+/**
+ * Absolute reset time in `timeZone`, to the nearest minute: "HH:MM" when it is
+ * today there, otherwise "YYYY-MM-DD HH:MM"; '' when unknown.
+ */
+export function formatResetAt(iso: string | null, timeZone: string, nowMs = Date.now()): string {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const partsAt = (t: number) => Object.fromEntries(fmt.formatToParts(t).map((x) => [x.type, x.value]));
+    const p = partsAt(Math.round(ms / 60_000) * 60_000);
+    const now = partsAt(nowMs);
+    const time = `${p.hour}:${p.minute}`;
+    const today = p.year === now.year && p.month === now.month && p.day === now.day;
+    return today ? time : `${p.year}-${p.month}-${p.day} ${time}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * What the picker's text means: '' (empty) follows the browser; otherwise the
+ * listed zone it names, ignoring case, any other zone the runtime accepts, or
+ * the only listed zone containing the text ("berlin", "new york").
+ * null when it is not a time zone or matches several.
+ */
+export function resolveTimeZoneInput(value: string, choices: readonly string[]): string | null {
+  const v = value.trim();
+  if (v === '') return '';
+  const lower = v.toLowerCase();
+  const listed = choices.find((z) => z.toLowerCase() === lower);
+  if (listed) return listed;
+  if (isTimeZone(v)) return v;
+  const part = lower.replace(/\s+/g, '_');
+  const matches = choices.filter((z) => z.toLowerCase().includes(part));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** Note for the history card when the server used another zone than the one asked for; null when it used that one. */
+export function historyZoneNote(asked: string, used: string | undefined): string | null {
+  const actual = used ?? 'UTC';
+  return actual === asked ? null : `Days are ${actual} dates: the server does not know ${asked}.`;
+}
+
+/**
+ * Loads the 30-day history with its days in `timeZone`. The note is judged
+ * against the zone this request asked for, not the one picked when the tab
+ * renders: while the answer for a newly picked zone is on its way, the tab
+ * still shows the previous answer, which was right for its own zone.
+ */
+export async function fetchHistory(
+  rpc: PluginAPI['rpc'],
+  timeZone: string,
+): Promise<{ history: HistoryData; note: string | null }> {
+  const history = (await rpc('GET', `history?days=30&tz=${encodeURIComponent(timeZone)}`)) as HistoryData;
+  return { history, note: historyZoneNote(timeZone, history.timeZone) };
+}
+
+/** Gives each mounted picker's datalist its own id. */
+let pickerCount = 0;
+
+function loadTimeZone(): string {
+  try {
+    const tz = localStorage.getItem(TZ_STORAGE_KEY) ?? '';
+    return tz && isTimeZone(tz) ? tz : '';
+  } catch {
+    return '';
+  }
+}
+
+function saveTimeZone(tz: string): void {
+  try {
+    if (tz) localStorage.setItem(TZ_STORAGE_KEY, tz);
+    else localStorage.removeItem(TZ_STORAGE_KEY);
+  } catch {
+    // Storage blocked: the choice lasts until the tab is closed.
+  }
+}
+
 function esc(s: string): string {
   return s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] as string));
 }
@@ -166,7 +281,12 @@ export function emptyLimitsText(live: Pick<LiveData, 'notice'> | null): string {
   return live?.notice || 'No limit data available.';
 }
 
-function renderLive(c: ThemeColors, live: LiveData | null, error: string | null): string {
+function resetAtSuffix(iso: string | null, timeZone: string): string {
+  const at = formatResetAt(iso, timeZone);
+  return at ? ` · ${esc(at)}` : '';
+}
+
+function renderLive(c: ThemeColors, live: LiveData | null, error: string | null, timeZone: string): string {
   // A notice means nothing was fetched, so there is no "updated" time to show.
   const updated = live && !live.notice
     ? `<span style="font-family:${MONO};font-size:0.65rem;font-weight:400;letter-spacing:0;text-transform:none;color:${c.muted};margin-left:8px">updated ${ago(Date.now() - live.fetchedAt)}</span>`
@@ -190,7 +310,7 @@ function renderLive(c: ThemeColors, live: LiveData | null, error: string | null)
         <div class="cu-gauge">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;column-gap:8px;row-gap:2px;font-size:0.8rem;margin-bottom:6px">
             <span>${esc(l.label)}</span>
-            <span style="font-family:${MONO};font-size:0.72rem;color:${c.muted}">${l.percent}% · ${resetsIn(l.resetsAt)}</span>
+            <span style="font-family:${MONO};font-size:0.72rem;color:${c.muted}">${l.percent}% · ${resetsIn(l.resetsAt)}${resetAtSuffix(l.resetsAt, timeZone)}</span>
           </div>
           <div style="height:6px;background:${c.track};border-radius:${radius(6)};overflow:hidden">
             <div style="height:100%;width:${pct}%;background:${color};border-radius:${radius(6)};transition:width 0.4s"></div>
@@ -231,6 +351,10 @@ function renderTable(c: ThemeColors, rows: [string, TokenCounts, number | null][
       <div style="flex-shrink:0;font-family:${MONO};font-size:0.72rem;color:${c.muted}">${fmtTokens(totalOf(tokens))}</div>
       <div style="flex-shrink:0;width:70px;text-align:right;font-family:${MONO};font-size:0.72rem;color:${c.accent}">${fmtCost(cost)}</div>
     </div>`).join('');
+}
+
+function renderHistoryNote(c: ThemeColors, note: string | null): string {
+  return note ? `<div style="margin:0 0 12px">${errorNote(c, note)}</div>` : '';
 }
 
 function renderHistory(c: ThemeColors, history: HistoryData | null, error: string | null, activeDay: number | null): string {
@@ -311,6 +435,10 @@ interface State {
   loading: boolean;
   /** Chart day under the pointer, tapped or picked with the keyboard. */
   activeDay: number | null;
+  /** Picked IANA time zone; '' follows the browser. */
+  timeZone: string;
+  /** Shown with the history when the server used another zone than its request asked for. */
+  historyNote: string | null;
 }
 
 export function mount(container: HTMLElement, api: PluginAPI): void {
@@ -337,14 +465,85 @@ export function mount(container: HTMLElement, api: PluginAPI): void {
   style.textContent = STYLES;
   container.appendChild(style);
 
-  const state: State = { live: null, liveError: null, history: null, historyError: null, loading: false, activeDay: null };
+  const state: State = {
+    live: null, liveError: null, history: null, historyError: null, loading: false, activeDay: null,
+    timeZone: loadTimeZone(), historyNote: null,
+  };
+  const zone = (): string => state.timeZone || browserTimeZone();
+
+  // The picker lives outside the re-rendered header markup, so the 60s re-render
+  // does not interrupt typing. `order` places it before the refresh button.
+  // A text field with a datalist: type part of a name ("berlin") to filter.
+  const choices = timeZoneChoices();
+  const tzList = document.createElement('datalist');
+  tzList.id = `cu-tz-list-${++pickerCount}`;
+  for (const z of choices) tzList.append(new Option(z, z));
+  const tzInput = document.createElement('input');
+  tzInput.type = 'text';
+  tzInput.className = 'cu-tz';
+  tzInput.setAttribute('list', tzList.id);
+  tzInput.placeholder = `Browser (${browserTimeZone()})`;
+  tzInput.title = 'Time zone for reset times and history days. Type to search; clear and press Enter to follow the browser.';
+  tzInput.setAttribute('aria-label', 'Time zone');
+  tzInput.autocomplete = 'off';
+  tzInput.spellcheck = false;
+  tzInput.value = state.timeZone;
+  Object.assign(tzInput.style, {
+    order: '1', marginLeft: 'auto', flexShrink: '1', minWidth: '0', width: '170px',
+    fontSize: '0.72rem', fontFamily: SANS, padding: '3px 6px', background: 'transparent', boxSizing: 'border-box',
+  });
+
+  /** `committed`: Enter was pressed. Only then does an empty field mean "follow the browser". */
+  function applyTimeZone(committed: boolean): void {
+    if (!committed && tzInput.value.trim() === '') {
+      tzInput.value = state.timeZone; // cleared to search, then left: keep the zone
+      return;
+    }
+    const next = resolveTimeZoneInput(tzInput.value, choices);
+    if (next === null) {
+      tzInput.value = state.timeZone; // not a zone: put the current one back
+      return;
+    }
+    tzInput.value = next;
+    if (next === state.timeZone) return;
+    state.timeZone = next;
+    saveTimeZone(next);
+    render(api.context);
+    // Day boundaries moved: re-aggregate the history (local transcripts only).
+    void loadHistory().then(() => render(api.context));
+  }
+
+  // Picking a suggestion sets the exact name: apply it at once. Typed text is
+  // applied on Enter or when the field loses focus; part of a name works when
+  // only one zone contains it.
+  tzInput.addEventListener('input', () => {
+    if (choices.includes(tzInput.value)) applyTimeZone(false);
+  });
+  tzInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') applyTimeZone(true);
+  });
+  tzInput.addEventListener('change', () => applyTimeZone(false));
+  // Select the current name on focus, so typing starts a new search. A click's
+  // mouseup would undo the selection (Chrome), so it is skipped once.
+  let skipMouseUp = false;
+  tzInput.addEventListener('mousedown', () => { skipMouseUp = document.activeElement !== tzInput; });
+  tzInput.addEventListener('mouseup', (e) => {
+    if (skipMouseUp) e.preventDefault();
+    skipMouseUp = false;
+  });
+  tzInput.addEventListener('focus', () => tzInput.select());
+
+  const headerContent = document.createElement('div');
+  headerContent.style.display = 'contents';
+  header.append(headerContent, tzInput, tzList);
 
   function render(ctx: PluginContext): void {
     const c = themeColors(ctx.theme === 'dark');
     root.style.background = c.bg;
     root.style.color = c.text;
     header.style.borderBottom = `1px solid ${c.border}`;
-    header.innerHTML = `
+    Object.assign(tzInput.style, { color: c.text, border: `1px solid ${c.border}`, borderRadius: radius(2) });
+    headerContent.innerHTML = `
       <div style="min-width:0">
         <div style="display:flex;align-items:center;gap:8px;min-width:0">
           <span style="display:flex;flex-shrink:0;color:${c.accent}">${GAUGE_ICON}</span>
@@ -354,12 +553,13 @@ export function mount(container: HTMLElement, api: PluginAPI): void {
         <p style="margin:2px 0 0;font-size:0.75rem;line-height:1rem;color:${c.muted};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Plan limits and 30-day token history</p>
       </div>
       <button id="cu-refresh" class="cu-refresh" type="button" title="Refresh" aria-label="Refresh"${state.loading ? ' disabled' : ''}
-        style="--cu-ring:${c.ring};--cu-hover-bg:${c.hover};--cu-hover-fg:${c.text};flex-shrink:0;display:flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;background:transparent;border:0;color:${c.text};border-radius:${radius(2)};cursor:pointer">
+        style="order:2;--cu-ring:${c.ring};--cu-hover-bg:${c.hover};--cu-hover-fg:${c.text};flex-shrink:0;display:flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;background:transparent;border:0;color:${c.text};border-radius:${radius(2)};cursor:pointer">
         <span style="display:flex"${state.loading ? ' class="cu-spin"' : ''}>${REFRESH_ICON}</span>
       </button>
     `;
     body.innerHTML = `
-      ${renderLive(c, state.live, state.liveError)}
+      ${renderLive(c, state.live, state.liveError, zone())}
+      ${renderHistoryNote(c, state.historyNote)}
       ${renderHistory(c, state.history, state.historyError, state.activeDay)}
     `;
     header.querySelector('#cu-refresh')?.addEventListener('click', () => void load(true));
@@ -375,12 +575,21 @@ export function mount(container: HTMLElement, api: PluginAPI): void {
     }
   }
 
+  // Only the latest request may update the history: after a quick zone change,
+  // an earlier, slower answer for the old zone is dropped.
+  let historySeq = 0;
   async function loadHistory(): Promise<void> {
+    const seq = ++historySeq;
     try {
-      state.history = (await api.rpc('GET', 'history?days=30')) as HistoryData;
+      const { history, note } = await fetchHistory(api.rpc, zone());
+      if (seq !== historySeq) return;
+      state.history = history;
+      state.historyNote = note;
       state.historyError = null;
     } catch (err) {
+      if (seq !== historySeq) return;
       state.history = null;
+      state.historyNote = null;
       state.historyError = (err as Error).message || 'History unavailable.';
     }
   }

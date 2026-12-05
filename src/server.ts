@@ -5,7 +5,7 @@ import os from 'node:os';
 import { parseCredentials, LiveCache, LiveResult, Credentials } from './live.js';
 import { findOAuthToken, SETUP_TOKEN_NOTICE, setupTokenLive } from './oauth-token.js';
 import { PlanNameCache } from './profile.js';
-import { aggregate } from './history.js';
+import { aggregate, isValidTimeZone } from './history.js';
 import { loadSessions } from './transcripts.js';
 
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -91,8 +91,9 @@ async function getLive(): Promise<LiveResult & { planName: string | null; notice
 
 // ── /history ───────────────────────────────────────────────────────────
 
-async function getHistory(days: number) {
-  return aggregate(await loadSessions(path.join(CLAUDE_DIR, 'projects')), days, Date.now());
+async function getHistory(days: number, timeZone: string) {
+  const agg = aggregate(await loadSessions(path.join(CLAUDE_DIR, 'projects')), days, Date.now(), timeZone);
+  return { ...agg, timeZone };
 }
 
 // ── HTTP wiring ────────────────────────────────────────────────────────
@@ -107,7 +108,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/history') {
       const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 30, 1), 365);
-      res.end(JSON.stringify(await getHistory(days)));
+      // Optional IANA zone for the day boundaries. Without it, or when this Node
+      // does not know the zone, days are UTC dates; `timeZone` in the response
+      // says which zone was used.
+      const asked = url.searchParams.get('tz') || 'UTC';
+      const tz = isValidTimeZone(asked) ? asked : 'UTC';
+      res.end(JSON.stringify(await getHistory(days, tz)));
       return;
     }
     res.writeHead(404);
