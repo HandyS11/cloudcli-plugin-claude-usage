@@ -53,8 +53,11 @@ RPC proxy:
 - `GET /live` — reads the OAuth token from `~/.claude/.credentials.json` and
   calls `https://api.anthropic.com/api/oauth/usage` (cached 5 minutes). It never
   writes to the credentials file and never uses the refresh token; if the token
-  is expired it asks you to run `claude` to refresh it. The plan badge shows the
-  plan's display name (e.g. "Ultra") from `https://api.anthropic.com/api/oauth/profile`
+  is expired (Claude Code renews it only while it runs) it asks you to send Claude
+  a message. When there is no reading to show, the answer is still a 200 with the
+  reason in `error`, because the host hides the body of error answers. The plan
+  badge shows the plan's display name (e.g. "Ultra") from
+  `https://api.anthropic.com/api/oauth/profile`
   (cached 1 hour per token), since the credentials file only holds internal codes
   like `max` / `max_20x`; those codes are the fallback and the badge's hover text.
 - `GET /history?days=30&tz=Asia/Shanghai` — parses local session transcripts (deduped by message

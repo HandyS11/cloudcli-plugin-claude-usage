@@ -97,6 +97,15 @@ export interface LiveResult extends LiveData {
   retryAt: number | null;
 }
 
+/**
+ * The /live answer when there is no reading to show: no limits, and the reason
+ * in `error`. It is a normal (200) answer because the host's rpc() drops the
+ * body of an error answer, so the tab would only show e.g. "RPC error 401".
+ */
+export function unavailableLive(error: string, nowMs: number): LiveResult & { planName: null } {
+  return { plan: null, tier: null, planName: null, limits: [], fetchedAt: nowMs, stale: false, error, retryAt: null };
+}
+
 /** Delay before the n-th consecutive 429 is retried: 5m, 10m, 20m, 40m, 60m cap. */
 export function backoffMs(failures: number): number {
   return Math.min(BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1), BACKOFF_CAP_MS);

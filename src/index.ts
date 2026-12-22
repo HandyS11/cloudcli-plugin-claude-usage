@@ -217,6 +217,17 @@ export async function fetchHistory(
   return { history, note: historyZoneNote(timeZone, history.timeZone) };
 }
 
+/**
+ * Loads the live limits. Without any reading to show, fails with the server's
+ * reason: it comes in a normal answer, since the host's rpc() reduces an error
+ * answer to "RPC error <status>".
+ */
+export async function fetchLive(rpc: PluginAPI['rpc']): Promise<LiveData> {
+  const live = (await rpc('GET', 'live')) as LiveData;
+  if (live.error && live.limits.length === 0) throw new Error(live.error);
+  return live;
+}
+
 /** Gives each mounted picker's datalist its own id. */
 let pickerCount = 0;
 
@@ -567,7 +578,7 @@ export function mount(container: HTMLElement, api: PluginAPI): void {
 
   async function loadLive(): Promise<void> {
     try {
-      state.live = (await api.rpc('GET', 'live')) as LiveData;
+      state.live = await fetchLive(api.rpc);
       state.liveError = null;
     } catch (err) {
       state.live = null;

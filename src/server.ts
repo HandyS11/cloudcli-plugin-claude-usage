@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { parseCredentials, LiveCache, LiveResult, Credentials } from './live.js';
+import { parseCredentials, unavailableLive, LiveCache, LiveResult, Credentials } from './live.js';
 import { findOAuthToken, SETUP_TOKEN_NOTICE, setupTokenLive } from './oauth-token.js';
 import { PlanNameCache } from './profile.js';
 import { aggregate, isValidTimeZone } from './history.js';
@@ -21,6 +21,11 @@ function oauthHeaders(accessToken: string): Record<string, string> {
 }
 
 // ── /live ──────────────────────────────────────────────────────────────
+
+// Claude Code renews its token only while it runs, so this is what the tab
+// shows after some hours without using Claude. Signing in again is not needed.
+const TOKEN_EXPIRED =
+  'Claude Code\'s access token has expired, which happens when Claude hasn\'t been used for a few hours. To renew it, send Claude any message, then click refresh.';
 
 /** Local, no-network checks — never throttled, so a fresh login shows up immediately. */
 function readCredentials(): Credentials {
@@ -44,7 +49,7 @@ function readCredentials(): Credentials {
   const creds = parseCredentials(credsJson, Date.now());
   if (!creds) throw Object.assign(new Error('Unrecognized credentials file format.'), { status: 500 });
   if (creds.expired) {
-    throw Object.assign(new Error('OAuth token expired — run claude to refresh it, then retry.'), { status: 401 });
+    throw Object.assign(new Error(TOKEN_EXPIRED), { status: 401 });
   }
   return creds;
 }
@@ -78,15 +83,14 @@ const planNames = new PlanNameCache(async (accessToken) => {
 });
 
 async function getLive(): Promise<LiveResult & { planName: string | null; notice?: string }> {
-  let creds: Credentials;
   try {
-    creds = readCredentials();
+    const creds = readCredentials();
+    const [live, planName] = await Promise.all([liveCache.get(), planNames.get(creds.accessToken)]);
+    return { ...live, planName };
   } catch (err: any) {
     if (err?.setupToken) return setupTokenLive(Date.now()); // nothing is fetched
-    throw err;
+    return unavailableLive(err?.message || 'Live usage unavailable.', Date.now());
   }
-  const [live, planName] = await Promise.all([liveCache.get(), planNames.get(creds.accessToken)]);
-  return { ...live, planName };
 }
 
 // ── /history ───────────────────────────────────────────────────────────
