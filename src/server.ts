@@ -6,7 +6,7 @@ import { parseCredentials, unavailableLive, LiveCache, LiveResult, Credentials }
 import { findOAuthToken, SETUP_TOKEN_NOTICE, setupTokenLive } from './oauth-token.js';
 import { PlanNameCache } from './profile.js';
 import { aggregate, isValidTimeZone } from './history.js';
-import { loadSessions } from './transcripts.js';
+import { createSessionLoader } from './transcripts.js';
 
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
@@ -95,8 +95,13 @@ async function getLive(): Promise<LiveResult & { planName: string | null; notice
 
 // ── /history ───────────────────────────────────────────────────────────
 
+const loadSessions = createSessionLoader(
+  path.join(CLAUDE_DIR, 'projects'),
+  path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'cloudcli-claude-usage', 'history.json'),
+);
+
 async function getHistory(days: number, timeZone: string) {
-  const agg = aggregate(await loadSessions(path.join(CLAUDE_DIR, 'projects')), days, Date.now(), timeZone);
+  const agg = aggregate(await loadSessions(), days, Date.now(), timeZone);
   return { ...agg, timeZone };
 }
 
