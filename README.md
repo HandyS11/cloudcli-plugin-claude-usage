@@ -61,10 +61,15 @@ RPC proxy:
   (cached 1 hour per token), since the credentials file only holds internal codes
   like `max` / `max_20x`; those codes are the fallback and the badge's hover text.
 - `GET /history?days=30&tz=Asia/Shanghai` — parses local session transcripts (deduped by message
-  id, cached by file mtime) and aggregates tokens and estimated cost by day,
+  id) and aggregates tokens and estimated cost by day,
   model, and project. Days are calendar dates in `tz` (an IANA zone). When it is
   omitted or unknown to the server's Node, days are UTC dates; the response's
-  `timeZone` says which zone was used, and the tab notes a fallback. Costs use a bundled price table; unknown models show "—".
+  `timeZone` says which zone was used, and the tab notes a fallback. What was read is kept in
+  `~/.cache/cloudcli-claude-usage/`, so after a restart only new lines are parsed. The file
+  there holds transcript paths, message ids, models, times, token counts and hashes that tell
+  whether a transcript was rewritten, but no message text, and can be deleted at any time.
+  (`$XDG_CACHE_HOME` replaces `~/.cache` only when you run the server yourself: CloudCLI does not
+  pass it on to plugins.) Costs use a bundled price table; unknown models show "—".
 
 Both sections fail independently — no credentials still shows history, and
 vice-versa.

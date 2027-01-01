@@ -23,7 +23,16 @@ function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
 }
 
-/** Parse one transcript JSONL line; null when it carries no billable usage. */
+/** True when `v`, read back from JSON, has the shape of a UsageEntry. */
+export function isUsageEntry(v: any): v is UsageEntry {
+  return [v?.id, v?.timestamp, v?.model].every((s) => typeof s === 'string')
+    && [v.tokens?.input, v.tokens?.output, v.tokens?.cacheCreate, v.tokens?.cacheRead].every(Number.isFinite);
+}
+
+/**
+ * Parse one transcript JSONL line; null when it carries no billable usage.
+ * Results are cached on disk: when they change, raise CACHE_VERSION in transcripts.ts.
+ */
 export function parseTranscriptLine(line: string): UsageEntry | null {
   if (!line.includes('"usage"')) return null; // fast path
   let obj: any;

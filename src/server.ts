@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { parseCredentials, unavailableLive, LiveCache, LiveResult, Credentials }
 import { findOAuthToken, SETUP_TOKEN_NOTICE, setupTokenLive } from './oauth-token.js';
 import { PlanNameCache } from './profile.js';
 import { aggregate, isValidTimeZone } from './history.js';
-import { loadSessions } from './transcripts.js';
+import { createSessionLoader } from './transcripts.js';
 
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
@@ -95,8 +96,23 @@ async function getLive(): Promise<LiveResult & { planName: string | null; notice
 
 // ── /history ───────────────────────────────────────────────────────────
 
+const PROJECTS_DIR = path.join(CLAUDE_DIR, 'projects');
+
+/** One file per Claude folder, as each server saves only its own transcripts. Null without a home folder to keep it in. */
+function historyCacheFile(): string | null {
+  const folder = createHash('sha256').update(path.resolve(PROJECTS_DIR)).digest('hex').slice(0, 12);
+  try {
+    const cacheDir = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+    return path.join(cacheDir, 'cloudcli-claude-usage', `history-${folder}.json`);
+  } catch {
+    return null;
+  }
+}
+
+const loadSessions = createSessionLoader(PROJECTS_DIR, historyCacheFile());
+
 async function getHistory(days: number, timeZone: string) {
-  const agg = aggregate(await loadSessions(path.join(CLAUDE_DIR, 'projects')), days, Date.now(), timeZone);
+  const agg = aggregate(await loadSessions(), days, Date.now(), timeZone);
   return { ...agg, timeZone };
 }
 
