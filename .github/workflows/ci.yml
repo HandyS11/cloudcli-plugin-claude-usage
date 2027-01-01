@@ -25,3 +25,17 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+
+  # CloudCLI installs and updates plugins with these two commands in its own
+  # environment, where NODE_ENV=production makes npm skip devDependencies.
+  install-in-production:
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts
+      - run: npm run build
