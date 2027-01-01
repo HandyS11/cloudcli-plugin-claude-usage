@@ -60,9 +60,9 @@ RPC proxy:
   `https://api.anthropic.com/api/oauth/profile`
   (cached 1 hour per token), since the credentials file only holds internal codes
   like `max` / `max_20x`; those codes are the fallback and the badge's hover text.
-- `GET /history?days=30&tz=Asia/Shanghai` — parses local session transcripts (deduped by message
-  id) and aggregates tokens and estimated cost by day,
-  model, and project. Days are calendar dates in `tz` (an IANA zone). When it is
+- `GET /history?days=30&tz=Asia/Shanghai` — parses local session transcripts,
+  including those of their subagents (deduped by message id), and aggregates tokens and
+  estimated cost by day, model, and project. Days are calendar dates in `tz` (an IANA zone). When it is
   omitted or unknown to the server's Node, days are UTC dates; the response's
   `timeZone` says which zone was used, and the tab notes a fallback. What was read is kept in
   `~/.cache/cloudcli-claude-usage/`, so after a restart only new lines are parsed. The file

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { aggregate } from './history.js';
 import { createSessionLoader } from './transcripts.js';
 
 const LINE = JSON.stringify({
@@ -20,6 +21,22 @@ function fixture(t: { after(fn: () => void): void }): string {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, '-root-demo'));
   return dir;
+}
+
+const byName = (a: string, b: string): number => a.localeCompare(b);
+
+/** Writes a file holding one message, at a path below the fixture's only project. */
+function writeMessage(dir: string, file: string, id: string): void {
+  const full = path.join(dir, '-root-demo', file);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, `${withId(id)}\n`);
+}
+
+/** What is loaded, each session as its project followed by its sorted message ids. */
+async function sessionsOf(load: ReturnType<typeof loader>): Promise<string[]> {
+  return (await load())
+    .map(({ project, entries }) => `${project}: ${entries.map((e) => e.id).sort(byName).join(' ')}`)
+    .sort(byName);
 }
 
 test('the loader parses transcripts and skips what it cannot read', async (t) => {
@@ -236,13 +253,15 @@ test('what cannot be read for a moment keeps its usage and its cache', async (t)
   const dir = fixture(t);
   const project = path.join(dir, '-root-demo');
   const file = path.join(project, 'a.jsonl');
-  fs.writeFileSync(file, `${withId('a')}\n`);
+  const subagents = path.join(project, 'a', 'subagents');
+  writeMessage(dir, 'a.jsonl', 'a');
+  writeMessage(dir, 'a/subagents/agent-1.jsonl', 'child');
   const load = loader(dir);
   await load();
   const cache = fs.readFileSync(cacheFileOf(dir), 'utf-8');
-  for (const [method, target] of [['readdir', dir], ['readdir', project], ['stat', file]] as const) {
+  for (const [method, target] of [['readdir', dir], ['readdir', project], ['readdir', subagents], ['stat', file]] as const) {
     const failure = failFor(t, method, target);
-    assert.deepEqual(await idsOf(load), ['a'], `${method} ${target}`);
+    assert.deepEqual((await idsOf(load)).sort(byName), ['a', 'child'], `${method} ${target}`);
     failure.restore();
     assert.equal(fs.readFileSync(cacheFileOf(dir), 'utf-8'), cache, `${method} ${target}`);
   }
@@ -264,4 +283,63 @@ test('without a cache file the loader works from memory', async (t) => {
   const log = t.mock.method(console, 'error', () => {});
   assert.deepEqual(await idsOf(createSessionLoader(dir, null)), ['a']);
   assert.equal(log.mock.callCount(), 0);
+});
+
+// ── Subagents ───────────────────────────────────────────────────────────
+
+test('subagent usage belongs to the session that started the subagents', async (t) => {
+  const dir = fixture(t);
+  writeMessage(dir, 's1.jsonl', 'parent');
+  writeMessage(dir, 's1/subagents/agent-1.jsonl', 'child-1');
+  writeMessage(dir, 's1/subagents/agent-2.jsonl', 'child-2');
+  writeMessage(dir, 's2.jsonl', 'other');
+  const expected = ['root-demo: child-1 child-2 parent', 'root-demo: other'];
+  const load = loader(dir);
+  assert.deepEqual(await sessionsOf(load), expected);
+  assert.deepEqual(await sessionsOf(load), expected, 'a second scan, from what is known');
+  assert.deepEqual(await sessionsOf(loader(dir)), expected, 'after a restart');
+});
+
+test('only agent transcripts are read in a session folder, at any depth below subagents', async (t) => {
+  const dir = fixture(t);
+  writeMessage(dir, 's1.jsonl', 'parent');
+  writeMessage(dir, 's1/subagents/workflows/wf_1/agent-1.jsonl', 'workflow-child');
+  writeMessage(dir, 's1/subagents/workflows/wf_1/journal.jsonl', 'journal');
+  writeMessage(dir, 's1/subagents/model-calls/calls.jsonl.record', 'record');
+  writeMessage(dir, 's1/subagents/agent-1.meta.json', 'meta');
+  writeMessage(dir, 's1/tool-results/agent-1.jsonl', 'tool-result');
+  assert.deepEqual(await sessionsOf(loader(dir)), ['root-demo: parent workflow-child']);
+});
+
+test('subagents of a deleted or unreadable transcript still count, as one session', async (t) => {
+  const dir = fixture(t);
+  writeMessage(dir, 's1/subagents/agent-1.jsonl', 'child-1');
+  writeMessage(dir, 's1/subagents/agent-2.jsonl', 'child-2');
+  const load = loader(dir);
+  assert.deepEqual(await sessionsOf(load), ['root-demo: child-1 child-2']);
+  fs.mkdirSync(path.join(dir, '-root-demo', 's1.jsonl'));
+  assert.deepEqual(await sessionsOf(load), ['root-demo: child-1 child-2']);
+});
+
+test('an unreadable subagent transcript does not lose the rest of its session', async (t) => {
+  const dir = fixture(t);
+  writeMessage(dir, 's1.jsonl', 'parent');
+  writeMessage(dir, 's1/subagents/agent-2.jsonl', 'child');
+  fs.symlinkSync(path.join(dir, 'absent'), path.join(dir, '-root-demo', 's1', 'subagents', 'agent-1.jsonl'));
+  assert.deepEqual(await sessionsOf(loader(dir)), ['root-demo: child parent']);
+});
+
+test('a message repeated by a forked subagent counts as its session has it', async (t) => {
+  const dir = fixture(t);
+  // Several sessions, as the order in which a folder lists its files is not fixed.
+  for (let i = 0; i < 8; i++) {
+    writeMessage(dir, `s${i}.jsonl`, `m${i}`);
+    writeMessage(dir, `s${i}/subagents/agent-1.jsonl`, `m${i}`);
+    // The fork's copy dates from when the message was still being written.
+    const copy = path.join(dir, '-root-demo', `s${i}`, 'subagents', 'agent-1.jsonl');
+    fs.writeFileSync(copy, fs.readFileSync(copy, 'utf-8').replace('"output_tokens":2', '"output_tokens":1'));
+  }
+  const { totals } = aggregate(await loader(dir)(), 1, Date.parse('2026-10-30T12:00:00Z'));
+  assert.equal(totals.messages, 8);
+  assert.equal(totals.tokens.output, 16);
 });

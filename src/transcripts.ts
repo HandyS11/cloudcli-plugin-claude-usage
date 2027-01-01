@@ -159,27 +159,57 @@ function isGone(err: unknown): boolean {
   return (err as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
-/** The transcripts under `projectsDir`; for a folder that cannot be read for now, those already `known`. */
+/**
+ * The transcripts under `projectsDir`: each project's `<session>.jsonl` files, and those of the
+ * subagents a session started. For a folder that cannot be read for now, those already `known`.
+ */
 async function listTranscripts(projectsDir: string, known: string[]): Promise<string[]> {
-  const knownIn = (dir: string, err: unknown) => (isGone(err) ? [] : known.filter((f) => f.startsWith(dir + path.sep)));
-  let dirs: fs.Dirent[];
-  try {
-    dirs = await fs.promises.readdir(projectsDir, { withFileTypes: true });
-  } catch (err) {
-    // usually no transcripts at all — aggregate over nothing, frontend shows empty state
-    return knownIn(projectsDir, err);
-  }
-  const files: string[] = [];
-  for (const dir of dirs) {
-    if (!dir.isDirectory()) continue;
-    const full = path.join(projectsDir, dir.name);
+  type Pick = (item: fs.Dirent, full: string) => Promise<string[]>;
+
+  async function filesIn(dir: string, pick: Pick): Promise<string[]> {
+    let items: fs.Dirent[];
     try {
-      files.push(...(await fs.promises.readdir(full)).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(full, f)));
+      items = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch (err) {
-      files.push(...knownIn(full, err));
+      // usually no such folder: no transcripts at all, or a session without subagents
+      return isGone(err) ? [] : known.filter((f) => f.startsWith(dir + path.sep));
     }
+    const files: string[] = [];
+    for (const item of items) files.push(...await pick(item, path.join(dir, item.name)));
+    return files;
   }
-  return files;
+
+  // At any depth, because a workflow run has its own folder. Other files
+  // there, such as that run's journal.jsonl, are not transcripts.
+  const subagents: Pick = async (item, full) => {
+    if (item.isDirectory()) return await filesIn(full, subagents);
+    return item.name.startsWith('agent-') && item.name.endsWith('.jsonl') ? [full] : [];
+  };
+  const sessions: Pick = async (item, full) => {
+    if (item.name.endsWith('.jsonl')) return [full];
+    return item.isDirectory() ? await filesIn(path.join(full, 'subagents'), subagents) : [];
+  };
+  return filesIn(projectsDir, async (item, full) => (item.isDirectory() ? await filesIn(full, sessions) : []));
+}
+
+/**
+ * Subagents are part of the session that started them, also when its own transcript is gone.
+ * That transcript goes first, as the first copy of a message counts: a forked subagent's starts
+ * with a message of the session as it was while being written, with too few output tokens.
+ */
+function groupBySession(projectsDir: string, files: Map<string, FileState>): SessionEntries[] {
+  const sessions = new Map<string, SessionEntries>();
+  for (const [file, { entries, unfinished }] of files) {
+    const [project, name, ...below] = path.relative(projectsDir, file).split(path.sep);
+    const key = path.join(project, path.basename(name, '.jsonl'));
+    const others = sessions.get(key)?.entries ?? [];
+    const own = unfinished ? [...entries, unfinished] : entries;
+    sessions.set(key, {
+      project: projectLabel(project),
+      entries: below.length === 0 ? own.concat(others) : others.concat(own),
+    });
+  }
+  return [...sessions.values()];
 }
 
 /**
@@ -206,10 +236,7 @@ export function createSessionLoader(projectsDir: string, cacheFile: string | nul
     known = files;
     const changed = files.size !== before.size || [...files].some(([file, state]) => before.get(file) !== state);
     if (changed && cacheFile !== null) await saveCache(cacheFile, files);
-    return [...files].map(([file, { entries, unfinished }]) => ({
-      project: projectLabel(path.basename(path.dirname(file))),
-      entries: unfinished ? [...entries, unfinished] : entries,
-    }));
+    return groupBySession(projectsDir, files);
   }
 
   // Concurrent callers share one scan.
