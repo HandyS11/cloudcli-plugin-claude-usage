@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -95,10 +96,20 @@ async function getLive(): Promise<LiveResult & { planName: string | null; notice
 
 // ── /history ───────────────────────────────────────────────────────────
 
-const loadSessions = createSessionLoader(
-  path.join(CLAUDE_DIR, 'projects'),
-  path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'cloudcli-claude-usage', 'history.json'),
-);
+const PROJECTS_DIR = path.join(CLAUDE_DIR, 'projects');
+
+/** One file per Claude folder, as each server saves only its own transcripts. Null without a home folder to keep it in. */
+function historyCacheFile(): string | null {
+  const folder = createHash('sha256').update(path.resolve(PROJECTS_DIR)).digest('hex').slice(0, 12);
+  try {
+    const cacheDir = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+    return path.join(cacheDir, 'cloudcli-claude-usage', `history-${folder}.json`);
+  } catch {
+    return null;
+  }
+}
+
+const loadSessions = createSessionLoader(PROJECTS_DIR, historyCacheFile());
 
 async function getHistory(days: number, timeZone: string) {
   const agg = aggregate(await loadSessions(), days, Date.now(), timeZone);
