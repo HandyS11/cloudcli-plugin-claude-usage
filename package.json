@@ -1,6 +1,6 @@
 {
   "name": "cloudcli-plugin-claude-usage",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,12 +9,15 @@
     "test": "tsc && node --test \"dist/**/*.test.js\"",
     "lint": "eslint src"
   },
+  "//dependencies": "What `npm run build` needs is here, not in devDependencies: CloudCLI builds plugins in its own environment, and with NODE_ENV=production npm skips devDependencies.",
+  "dependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.5.0"
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^20.0.0",
     "eslint": "^10.14.0",
     "eslint-plugin-sonarjs": "^4.2.2",
-    "typescript": "^5.5.0",
     "typescript-eslint": "^8.72.1"
   }
 }
